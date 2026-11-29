@@ -1,0 +1,9 @@
+name = "pdalife-api"
+main = "src/index.js"
+compatibility_date = "2026-11-29"
+
+[vars]
+LANGUAGE = "en"
+CACHE_TTL = "120"
+MAX_RETRIES = "3"
+REQUEST_TIMEOUT = "20000"

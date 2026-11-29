@@ -1,0 +1,6 @@
+name = "pdalife-api"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# No secrets or environment variables are required — the Worker only talks to
+# the public pdalife.com website. Deploy with: npx wrangler deploy

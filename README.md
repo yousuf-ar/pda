@@ -34,8 +34,9 @@ All endpoints return JSON with CORS enabled (`Access-Control-Allow-Origin: *`).
 | `GET /api/tag/:tag?page=` | Apps under a tag slug (e.g. `android-online`) |
 | `GET /api/feed` | Homepage sections (New, Rising, Updated, Week best, ...) |
 | `GET /api/collections` | Curated collections + preview apps |
-| `GET /api/collection/:slug` | Apps of one collection (`diablo-android-c727.html`) |
-| `GET /api/app/:slug` | Full app detail (`fishing-life-android-a36675.html`) |
+| `GET /api/collection/:slug` | Apps of one collection (`diablo-android-c727`) |
+| `GET /api/app/:slug` | Full app detail (`fishing-life-android-a36675`) |
+| `GET /api/download/:slug?version=&index=` | Resolve a downloadable file: real file name + final download page URL |
 | `GET /health` | Health check |
 | `GET /` | Endpoint index |
 
@@ -59,20 +60,53 @@ Periods: `month`, `year`.
 > site itself — their response aggregates the overview sections instead, and
 > `sort` / `period` / `page` are ignored there.
 
+### Slugs
+
+Listing endpoints (catalog, search, tag, collections, feed, similar) return
+**slugs** instead of full URLs — e.g. `fishing-life-android-a36675` — which
+you can pass straight to `/api/app/:slug`, `/api/download/:slug` or
+`/api/collection/:slug`. Full URLs and `.html`-suffixed slugs are accepted
+too.
+
 ### App detail fields
 
-`id`, `title`, `url`, `version`, `updated`, `platform`, `category`,
-`developer`, `developer_url`, `score` (out of 10), `votes`, `description`,
-`image`, `screenshots[]`, `info{}` (OS / Internet / free space / Language),
-`google_play_url`, `google_play_price`, `versions[]` (version, mod, date,
-changes, `download_url`, size), `similar[]`.
+`id`, `slug`, `url`, `title`, `version`, `updated`, `platform`, `category`,
+`developer`, `developer_url` (pdalife developer page, e.g.
+`https://pdalife.com/nexelon-inc-d12467.html`), `score` (out of 10),
+`votes`, `description`, `image`, `screenshots[]`, `info{}` (OS / Internet /
+free space / Language), `google_play_url`, `google_play_price`, `versions[]`,
+`similar[]`.
+
+Each version carries `version`, `mod`, `date`, `changes`, `download_url`,
+`size` and a `files[]` array (one entry per shipped file — apk, game cache,
+... — with `label`, `mod`, `size` and its own `download_url`).
+
+## Downloads
+
+`versions[].download_url` points to the **final pre-file page** on
+pdalife's file host `mobdisc.com`
+(`https://mobdisc.com/dw{hash}/download.html?lang=en` — the same URL the
+pdalife `/dwn/{hash}.html` interstitial 301-redirects to; the mapping is
+derived locally, no extra round-trip).
+
+The APK bytes themselves are gated by a **Cloudflare Turnstile** check on
+mobdisc.com that is *verified server-side by Cloudflare* (POST `/get_key/`
+with the token). The challenge silently refuses headless/automated
+clients, so **no server-side client — including this Worker — can produce
+a truly direct file URL.** What the API provides instead:
+
+- the mobdisc.com download page URL: open it in any normal browser and the
+  invisible check passes, then the download starts automatically;
+- `GET /api/download/:slug` additionally resolves the **real file name**
+  (e.g. `fishing-life-v0-0-307_mod.apk`), size and mod label, with optional
+  `?version=v0.0.301` and `?index=` selectors;
+- for original (non-mod) apps, `google_play_url` in `/api/app/:slug` is the
+  fully direct source.
 
 ## Notes
 
-- Download links point to pdalife's `/dwn/...` interstitial page, which is
-  protected by Cloudflare Turnstile — the raw APK URL is not accessible
-  without solving the challenge, so the API exposes the interstitial link.
 - Relative dates ("41 minute ago") are returned exactly as pdalife shows
   them.
 - Pages are cached at the edge for `CACHE_TTL = 600` seconds
   (configurable in `src/index.js`).
+- Live integration tests: `node test/run-tests.mjs`.

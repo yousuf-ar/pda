@@ -20,8 +20,11 @@
  *   Collections  /collections/android-games/, detail /{slug}-c{id}.html
  *   Search       /search/{query}/
  *   Detail       /{slug}-android-a{id}.html
- *   Download     /dwn/{hash}.html?lang=en   (Turnstile-protected interstitial:
- *                the API exposes this link, not the raw APK)
+ *   Developer    /{name}-d{id}.html (link from detail page)
+ *   Download     /dwn/{hash}.html 301 -> mobdisc.com/dw{hash}/download.html
+ *                (final pre-file URL; the APK itself sits behind a
+ *                Cloudflare Turnstile check verified server-side, so it
+ *                only completes in a real browser)
  *
  * Endpoints (all return JSON, CORS enabled):
  *   GET /api/catalog/:category?sort=&period=&page=
@@ -30,8 +33,9 @@
  *   GET /api/tag/:tag?page=
  *   GET /api/feed
  *   GET /api/collections
- *   GET /api/collection/:slug          e.g. diablo-android-c727.html
- *   GET /api/app/:slug                 e.g. fishing-life-android-a36675.html
+ *   GET /api/collection/:slug          e.g. diablo-android-c727
+ *   GET /api/app/:slug                 e.g. fishing-life-android-a36675
+ *   GET /api/download/:slug?v=&index=  resolve file name + download page URL
  *   GET /health
  */
 
@@ -273,7 +277,7 @@ export function parseCatalogItems(html) {
   for (const b of blocks) {
     const block = b[1];
     const item = {
-      id: 0, url: "", title: "", image: null, rating: null,
+      id: 0, slug: "", title: "", image: null, rating: null,
       version: null, is_updated: false, mod: null, genre: null,
       genre_url: null, description: null, date: null,
     };
@@ -282,7 +286,8 @@ export function parseCatalogItems(html) {
 
     const href = firstGroup('class="color-android" href="([^"]+)"', block) ||
       firstGroup('<a href="(/[a-z0-9-]+-a\\d+\\.html)"', block);
-    if (href) item.url = absoluteUrl(href);
+    // e.g. href="/fishing-life-android-a36675.html" -> "fishing-life-android-a36675"
+    if (href) item.slug = href.replace(/^\//, "").replace(/\.html$/, "");
 
     const title = firstGroup('class="color-android" href="[^"]+">\\s*([\\s\\S]*?)\\s*</a>', block) ||
       firstGroup('alt="([^"]+)"', block);
@@ -303,6 +308,7 @@ export function parseCatalogItems(html) {
       item.genre_url = genre[1];
       item.genre = decodeEntities(genre[2]);
     }
+    // genre_url stays a raw site path (category pages have no slug keys)
 
     const desc = firstGroup('catalog-item__description">\\s*([\\s\\S]*?)\\s*</p>', block);
     if (desc) item.description = stripTags(desc);
@@ -310,7 +316,7 @@ export function parseCatalogItems(html) {
     const date = firstGroup('catalog-item__date">\\s*([\\s\\S]*?)\\s*</time>', block);
     if (date) item.date = stripTags(date);
 
-    if (item.url && item.title) items.push(item);
+    if (item.slug && item.title) items.push(item);
   }
   return items;
 }
@@ -328,14 +334,14 @@ export function parseSlimItems(fragment) {
     if (!/slim-app__item|wide-app__item|os-announcement__item/.test(cls)) continue;
 
     // One row may advertise several apps (os-announcement rows); collect one
-    // entry per distinct URL. Several anchors share the same URL (icon +
+    // entry per distinct slug. Several anchors share the same href (icon +
     // title link): merge their fields.
     const blockItems = new Map();
     for (const a of block.matchAll(
         /<a\s[^>]*?href="(\/[a-z0-9-]+-(?:a|c)\d+\.html)"[^>]*>([\s\S]*?)<\/a>/g)) {
       const href = a[1];
       const inner = a[2];
-      const url = absoluteUrl(href);
+      const slug = href.replace(/^\//, "").replace(/\.html$/, "");
       let title = firstGroup('title="([^"]+)"', a[0]);
       if (!title) {
         title = firstGroup('<img[^>]+title="([^"]+)"', inner) ||
@@ -346,10 +352,10 @@ export function parseSlimItems(fragment) {
         }
       }
       const img = firstGroup('<img[^>]+src="([^"]+)"', inner);
-      if (!blockItems.has(url)) {
-        blockItems.set(url, { url, title: "", image: img });
+      if (!blockItems.has(slug)) {
+        blockItems.set(slug, { slug, title: "", image: img });
       }
-      const item = blockItems.get(url);
+      const item = blockItems.get(slug);
       if (!item.title && title) item.title = decodeEntities(title);
       if (!item.image && img) item.image = img;
     }
@@ -366,20 +372,20 @@ export function parseSlimItems(fragment) {
     }
     const updated = block.includes('aria-label="Updated"');
 
-    for (const [url, entry] of blockItems) {
-      if (!entry.title || seen.has(url)) continue;
+    for (const [slug, entry] of blockItems) {
+      if (!entry.title || seen.has(slug)) continue;
       const item = {
-        id: 0, url, title: entry.title, image: entry.image,
+        id: 0, slug, title: entry.title, image: entry.image,
         rating: rating ? parseFloat(rating) : null,
         version: ver ? ver.trim() : null,
         is_updated: updated,
         mod: mod ? stripTags(mod) : null,
         genre: null, genre_url: null, description: null, date: null,
       };
-      const idm = APP_ID_RE.exec(url);
+      const idm = APP_ID_RE.exec(`/${slug}.html`);
       if (idm) item.id = parseInt(idm[1], 10);
       items.push(item);
-      seen.add(url);
+      seen.add(slug);
     }
   }
   return items;
@@ -404,20 +410,46 @@ export function parseVersions(html) {
     const changesM = block.match(/js-more-lines">\s*([\d.]+)\s*-\s*([\s\S]*?)<\/div>/);
     const date = changesM ? decodeEntities(changesM[1]) : null;
     const changes = changesM ? stripTags(changesM[2]) : null;
-    const dwn = firstGroup('href="(/dwn/[^"]+)"', block);
-    const size = firstGroup('game-versions__downloads-size">([^<]+)<', block);
+
+    // One version may ship several files (apk, game cache, ...). Each is an
+    // anchor to a /dwn/{hash} interstitial; the final pre-file page on
+    // pdalife's file host (mobdisc.com) is derived from the hash.
+    const files = [];
+    for (const a of block.matchAll(/<a href="(\/dwn\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/g)) {
+      const label = stripTags(firstGroup('game-versions__downloads-label">([^<]+)', a[2]));
+      const fMod = firstGroup('game-versions__downloads-mod">([^<]+)<', a[2]);
+      const fSize = firstGroup('game-versions__downloads-size">([^<]+)<', a[2]);
+      const page = mobdiscPage(a[1]);
+      files.push({
+        label: label || "Download",
+        mod: fMod ? stripTags(fMod) : null,
+        size: fSize ? decodeEntities(fSize) : null,
+        file: null,
+        download_url: page || absoluteUrl(a[1]),
+      });
+    }
+    const first = files[0];
 
     versions.push({
       version, mod, date, changes,
-      download_url: dwn ? absoluteUrl(dwn) : null,
-      size: size ? decodeEntities(size) : null,
+      download_url: first ? first.download_url : null,
+      size: first ? first.size : null,
+      files,
     });
   }
   return versions;
 }
 
 function isAndroid(item) {
-  return item.url.includes("-android-");
+  return item.slug.includes("-android-");
+}
+
+/** Final pre-file download page on mobdisc.com (pdalife's file host).
+ * /dwn/{hash}.html 301-redirects to exactly this URL, so the mapping is
+ * derived locally — no extra HTTP round-trip needed. */
+function mobdiscPage(dwnPath) {
+  const m = String(dwnPath).match(/\/dwn\/([a-z0-9]+)\.html/);
+  return m ? `https://mobdisc.com/dw${m[1]}/download.html?lang=en` : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -434,8 +466,8 @@ export async function catalog(category = "games", { sort = null, period = null,
     const seen = new Set();
     items = [];
     for (const i of parseSlimItems(html)) {
-      if (i.title && !seen.has(i.url)) {
-        seen.add(i.url);
+      if (i.title && !seen.has(i.slug)) {
+        seen.add(i.slug);
         items.push(i);
       }
     }
@@ -510,7 +542,7 @@ export async function collections() {
     if (urlM) {
       result.push({
         title,
-        url: absoluteUrl(urlM[1]),
+        slug: urlM[1].replace(/^\//, "").replace(/\.html$/, ""),
         preview: parseSlimItems(block).filter(isAndroid),
       });
     }
@@ -540,6 +572,7 @@ export async function app(urlOrSlug) {
   const idm = APP_ID_RE.exec(path);
   const result = {
     id: idm ? parseInt(idm[1], 10) : 0,
+    slug: path.replace(/^\//, "").replace(/\.html$/, ""),
     url: absoluteUrl(path),
     title: h1 ? decodeEntities(h1).trim() : "",
     version: null, updated: null, platform: null, category: null,
@@ -561,7 +594,12 @@ export async function app(urlOrSlug) {
   const devM = html.match(/itemtype='https:\/\/schema\.org\/Organization'>([\s\S]*?)<\/li>/);
   if (devM) {
     result.developer = decodeEntities(firstGroup('title="([^"]+)"', devM[1]));
-    result.developer_url = firstGroup('href="([^"]+)"', devM[1]);
+    // The dev block also contains the SVG icon link (#icon-user); the real
+    // developer page is always /{name}-d{id}.html (mirrored in
+    // <meta content="..." itemprop="url">).
+    const devHref = firstGroup('href="(\/[a-z0-9-]+-d\\d+\\.html)"', devM[1]) ||
+      firstGroup('content="(\/[a-z0-9-]+-d\\d+\\.html)"\\s*itemprop="url"', devM[1]);
+    result.developer_url = devHref ? absoluteUrl(devHref) : null;
   }
   result.version = stripTags(firstGroup(
     'game-short__item game-hero-meta__version">([^<]+)<', html)) || null;
@@ -605,6 +643,67 @@ export async function app(urlOrSlug) {
     .filter(isAndroid);
 
   return result;
+}
+
+/** Resolve a downloadable file as far as a plain HTTP client can go.
+ *
+ * The final APK bytes live on pdalife's file host mobdisc.com and are gated
+ * by a Cloudflare Turnstile check that is *verified server-side* by
+ * Cloudflare — it cannot be completed from a Worker or any headless client
+ * (verified experimentally: the challenge silently never completes without
+ * a real browser). The best obtainable URL is therefore the mobdisc.com
+ * download page, which in a real browser runs the invisible check and then
+ * starts the file download automatically.
+ *
+ * Returns the resolved URL plus the real file name (parsed from the
+ * mobdisc page title, best effort) for the requested (or latest) version.
+ */
+export async function resolveDownload(urlOrSlug, { version = null, index = 0 } = {}) {
+  const detail = await app(urlOrSlug);
+  let list = detail.versions;
+  if (version) {
+    const wanted = String(version);
+    list = list.filter((v) => v.version === wanted ||
+      v.version === `v${wanted.replace(/^v/, "")}`);
+    if (!list.length) {
+      throw new PDALifeError(
+        `Version '${version}' not found for ${detail.slug}. Available: ` +
+        detail.versions.map((v) => v.version).join(", "), 404);
+    }
+  }
+  const v = list[Number(index)] || list[0];
+  if (!v || !v.files.length) {
+    throw new PDALifeError(`No downloadable files for ${detail.slug}`, 404);
+  }
+  const f = v.files[Number(index)] || v.files[0];
+
+  let file = f.file;
+  if (!file) {
+    try {
+      const page = await fetchPage(f.download_url, false);
+      file = firstGroup("<title>Download file([^<]+)</title>", page);
+    } catch {
+      // best effort only
+    }
+  }
+
+  return {
+    app: detail.slug,
+    title: detail.title,
+    version: v.version,
+    mod: f.mod,
+    label: f.label,
+    file: file || null,
+    size: f.size,
+    download_url: f.download_url,
+    requires_verification: true,
+    instructions:
+      "Open download_url in a normal browser: Cloudflare runs an invisible " +
+      "check and the file download starts automatically. The check is " +
+      "verified server-side and cannot be completed by a server or bot. " +
+      "For the original (non-mod) app use google_play_url instead.",
+    google_play_url: detail.google_play_url,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -720,6 +819,17 @@ export default {
         return jsonResponse(detail);
       }
 
+      // ---- download resolver
+      m = path.match(/^\/api\/download\/(.+)$/);
+      if (m) {
+        const resolved = await resolveDownload(
+          decodeURIComponent(m[1].replace(/\/+$/, "")), {
+            version: params.get("version") || params.get("v") || null,
+            index: intParam(params, "index", 0) - 1,
+          });
+        return jsonResponse(resolved);
+      }
+
       // ---- docs / index
       if (path === "/" || path === "/api") {
         return jsonResponse({
@@ -734,13 +844,15 @@ export default {
             "GET /api/tag/:tag?page=": "list apps under a tag (e.g. android-online)",
             "GET /api/feed": "homepage sections (New, Updated, Week best, ...)",
             "GET /api/collections": "curated collections",
-            "GET /api/collection/:slug": "apps of one collection (e.g. diablo-android-c727.html)",
-            "GET /api/app/:slug": "full app detail (e.g. fishing-life-android-a36675.html)",
+            "GET /api/collection/:slug": "apps of one collection (e.g. diablo-android-c727)",
+            "GET /api/app/:slug": "full app detail (e.g. fishing-life-android-a36675)",
+            "GET /api/download/:slug?version=&index=":
+              "resolve a downloadable file: real file name + final download page URL",
             "GET /health": "health check",
           },
           notes: [
-            "Add ?all_platforms=1 to disable the Android-only filter on listing endpoints.",
-            "Download links point to the pdalife /dwn/ interstitial (Turnstile-protected).",
+            "Listing endpoints return slugs (e.g. fishing-life-android-a36675) — pass them to /api/app, /api/download or /api/collection.",
+            "version[].download_url points to the mobdisc.com download page (pdalife's file host). The final APK is behind a Cloudflare Turnstile check that is verified server-side — it only completes in a real browser, so no server can produce a truly direct file URL. Use /api/download/:slug to also get the file name; for original (non-mod) apps google_play_url is the direct source.",
           ],
         });
       }

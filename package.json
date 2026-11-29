@@ -1,16 +1,14 @@
 {
-  "name": "pdalife-cloudflare-worker",
+  "name": "pdalife-api-worker",
   "version": "1.0.0",
-  "private": true,
+  "description": "Clean JSON REST API for pdalife.com (Android games & apps) running on Cloudflare Workers",
   "type": "module",
+  "main": "src/index.js",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },
-  "dependencies": {
-    "linkedom": "^0.18.12"
-  },
   "devDependencies": {
-    "wrangler": "^4.0.0"
+    "wrangler": "^3.90.0"
   }
 }

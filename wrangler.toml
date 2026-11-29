@@ -1,9 +1,6 @@
 name = "pdalife-api"
 main = "src/index.js"
-compatibility_date = "2026-11-29"
+compatibility_date = "2024-11-01"
 
-[vars]
-LANGUAGE = "en"
-CACHE_TTL = "120"
-MAX_RETRIES = "3"
-REQUEST_TIMEOUT = "20000"
+# No secrets or environment variables are required — the Worker only talks to
+# the public pdalife.com website. Deploy with: npx wrangler deploy

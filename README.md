@@ -1,53 +1,78 @@
-# PDALife Cloudflare Worker
+# pdalife-api (Cloudflare Worker)
 
-A JavaScript Cloudflare Workers conversion of the supplied `pdalife.py` client.
-It parses PDALife's server-rendered HTML using LinkeDOM and exposes JSON endpoints.
+Clean JSON REST API for **pdalife.com** (Android games & apps only), running
+on Cloudflare Workers. Zero configuration, no bindings, no secrets — the
+Worker fetches and parses pdalife pages on the fly and caches them at the
+edge for 10 minutes.
 
-## Install and run
+Ported 1:1 from the reference single-file Python API.
+
+## Deploy
 
 ```bash
-npm install
-npm run dev
+npm install          # installs wrangler
+npx wrangler login   # once
+npx wrangler deploy  # ships to <name>.<account>.workers.dev
 ```
 
-Deploy:
+Local development:
 
 ```bash
-npm run deploy
+npx wrangler dev
+# then: curl "http://localhost:8787/api/catalog/rpg"
 ```
 
 ## Endpoints
 
-| Endpoint | Purpose | Example |
-|---|---|---|
-| `GET /` | API information | `/` |
-| `GET /categories` | Game and program genre maps | `/categories` |
-| `GET /list` | One catalog page | `/list?category=games&sort=new&page=1` |
-| `GET /search` | Full-text search | `/search?q=minecraft&page=1` |
-| `GET /latest` | Newest Android games | `/latest?page=1` |
-| `GET /app` | Full app details | `/app?id=12345` |
-| `GET /rss` | Android RSS items | `/rss` |
-| `GET /resolve` | Resolve a site's download redirect | `/resolve?url=...&app=...` |
+All endpoints return JSON with CORS enabled (`Access-Control-Allow-Origin: *`).
 
-### Listing parameters
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/catalog/:category?sort=&period=&page=` | Browse a category |
+| `GET /api/max-pages/:category?sort=&period=` | Total pages of a listing |
+| `GET /api/search/:query?page=` | Search apps & games |
+| `GET /api/tag/:tag?page=` | Apps under a tag slug (e.g. `android-online`) |
+| `GET /api/feed` | Homepage sections (New, Rising, Updated, Week best, ...) |
+| `GET /api/collections` | Curated collections + preview apps |
+| `GET /api/collection/:slug` | Apps of one collection (`diablo-android-c727.html`) |
+| `GET /api/app/:slug` | Full app detail (`fishing-life-android-a36675.html`) |
+| `GET /health` | Health check |
+| `GET /` | Endpoint index |
 
-- `category`: `games`, `programmy`, or a genre key such as `arcade`, `rpg`, `graphics`.
-- `sort`: `popular`, `views`, `new`, `update`, `price-up`, `price-down`, `free`, `discounted`, `expected`.
-- `period`: optional `month` or `year`.
-- `page`: 1-based page number.
+Add `?all_platforms=1` to any listing endpoint to disable the Android-only
+filter.
 
-### App lookup
+### Catalog categories
 
-`/app?id=12345` accepts a numeric app ID. `/app?url=https://pdalife.com/example-a12345.html` accepts a PDALife app URL.
+Games: `games` (overview), `arcade`, `action`, `fighting`, `horror`,
+`adventure`, `rpg`, `racing`, `puzzle`, `strategy`, `sports`, `board`,
+`other`.
 
-### Download resolution
+Apps: `apps` (overview), `graphic-editors`, `supplements`, `books`,
+`telephonny` (phone utilities), `system`, `internet`, `navigation`, `office`,
+`multimedia`, `live-wallpapers`, `themes`.
 
-`/resolve` requires both `url` (the download button URL from the app detail response) and `app` (the app URL or ID used as the same-site referer).
+Sorts: `popular`, `views`, `new`, `update`, `price-up`, `price-down`.
+Periods: `month`, `year`.
+
+> The two overview categories (`games`, `apps`) have no flat list on the
+> site itself — their response aggregates the overview sections instead, and
+> `sort` / `period` / `page` are ignored there.
+
+### App detail fields
+
+`id`, `title`, `url`, `version`, `updated`, `platform`, `category`,
+`developer`, `developer_url`, `score` (out of 10), `votes`, `description`,
+`image`, `screenshots[]`, `info{}` (OS / Internet / free space / Language),
+`google_play_url`, `google_play_price`, `versions[]` (version, mod, date,
+changes, `download_url`, size), `similar[]`.
 
 ## Notes
 
-- The response cache is in-memory and isolate-local. It is not durable and may be cleared when Cloudflare replaces an isolate.
-- `CACHE_TTL`, `MAX_RETRIES`, `REQUEST_TIMEOUT`, and `LANGUAGE` are configurable in `wrangler.toml`.
-- Requests to PDALife are restricted to HTTPS `pdalife.com` subdomains. This prevents the public `/app` and `/resolve` endpoints from becoming arbitrary URL fetchers.
-- The HTML selectors are carried over from the supplied Python implementation. They have not been independently verified against every current PDALife page template.
-- A site-side 403, CAPTCHA, or anti-bot challenge cannot be bypassed by this client.
+- Download links point to pdalife's `/dwn/...` interstitial page, which is
+  protected by Cloudflare Turnstile — the raw APK URL is not accessible
+  without solving the challenge, so the API exposes the interstitial link.
+- Relative dates ("41 minute ago") are returned exactly as pdalife shows
+  them.
+- Pages are cached at the edge for `CACHE_TTL = 600` seconds
+  (configurable in `src/index.js`).
